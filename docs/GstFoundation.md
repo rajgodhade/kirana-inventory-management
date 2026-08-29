@@ -311,7 +311,7 @@ Still outside scope: ITC, reverse charge, CESS, e-invoicing, e-way bills, GST fi
 classification, customer-specific tax rules, new GST rates, place-of-supply exceptions,
 composition-specific arithmetic, and any filing/export format.
 
-## Phase 18A-6 — GST Reporting Foundation
+## Phase 18A-6 â€” GST Reporting Foundation
 
 Phase 18A-6 extends the Phase 18A-5 GST report into a centralized historical-safe summary without
 adding columns, migrations, or new GST arithmetic. It reuses the existing resolvers, classifier,
@@ -327,7 +327,7 @@ records are never read for historical values.
   purchases.
 - Taxable-value totals by historical classification: B2B / B2C / unresolved identity for sales,
   and registered / unregistered / unresolved supplier for purchases.
-- Distinct bill counts — overall sales bill count plus per-classification counts (a multi-rate
+- Distinct bill counts â€” overall sales bill count plus per-classification counts (a multi-rate
   bill counts once via distinct transaction id).
 - Rate-wise taxable splits on each `GstRateBreakdown`: `B2bTaxableAmount`, `B2cTaxableAmount`,
   `UnresolvedIdentityTaxableAmount`, summing to the bucket taxable.
@@ -349,7 +349,7 @@ No migration is required - this phase adds no columns, tables, or writes. Covera
 during fault injection (historical registration-type stability plus a monetary-valued read-only
 fingerprint) were closed in the affected tests.
 
-## Phase 18A-6-Fix — filtered return reconciliation
+## Phase 18A-6-Fix â€” filtered return reconciliation
 
 Audit fix: GST return reversal previously filtered returns only by return date, so a filtered
 report could subtract reversals belonging to sales excluded by the filter, and the GST sale-item
@@ -358,3 +358,34 @@ SalesReturnItem affects a filtered GST report only when its originating SaleItem
 same FilterSaleItems population aggregated for taxable/GST/classification/jurisdiction/rate
 buckets, combined with the existing return-date window. PriceLevel narrows GST sale items through
 the bill exactly as it does the normal sales report.
+
+## Phase 18A-7 â€” final integration audit
+
+The final integration audit found no additional production calculation, classification,
+jurisdiction, return, filtering, or persistence defect. A consolidated isolated-SQLite regression
+now reconciles B2B/B2C, intra/inter/unresolved, multiple rates, distinct bills, partial and multiple
+returns, price levels, filter round-trips, and purchase totals in one population. A second
+fingerprint covers the GST report's complete read surface, including return items, payments,
+credit payments, party masters, and audit rows, and verifies an unchanged EF change tracker.
+
+### Current cost versus historical evidence
+
+`Product.PurchasePrice` remains legitimate only for current/prospective operations, such as valuing
+stock currently on hand and capturing `SaleItem.UnitCostSnapshot` when a new sale completes.
+Historical profit, GST, invoice, and return paths use the stored sale/purchase item snapshots and
+must not substitute today's product cost or GST rate. Repricing a product therefore cannot alter a
+completed transaction or its GST report bucket.
+
+### Known limitations
+
+- The GST screen is an internal historical summary, not a statutory filing return. ITC, reverse
+  charge, CESS, filing schemas, e-invoicing, e-way bills, HSN classification, place-of-supply
+  exceptions, and composition-specific arithmetic remain outside the foundation.
+- Purchase-side reporting remains date-range-only. The optional `ReportFilter` narrows the sales
+  population only, as documented in Phase 18A-6.
+- The reports UI currently applies its price-level selector to the sales summary, while the GST
+  cards/export remain the full-period GST population. Programmatic filtered GST summaries are
+  supported by `GetGstReportAsync`; changing the UI policy would be a separate product decision.
+- Legacy invoice/detail screens may use current-master values as an explicitly non-historical
+  presentation fallback. GST jurisdiction, classification, calculation, and reports never treat
+  that fallback as historical evidence and keep legacy transactions unresolved.
