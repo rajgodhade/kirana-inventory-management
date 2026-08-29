@@ -389,3 +389,83 @@ completed transaction or its GST report bucket.
 - Legacy invoice/detail screens may use current-master values as an explicitly non-historical
   presentation fallback. GST jurisdiction, classification, calculation, and reports never treat
   that fallback as historical evidence and keep legacy transactions unresolved.
+
+## Phase 18B — HSN validation and product tax identity
+
+Phase 18B was scoped down after inspection: the HSN *architecture* already existed and was already
+historically safe, so this phase adds only the two things that were genuinely missing — a structural
+validation rule and the regression coverage that pins the existing guarantees.
+
+### What already existed
+
+| Layer | Field |
+| --- | --- |
+| Product master | `Product.HsnCode` (nullable, max 20) |
+| Sale line | `SaleItem.HsnCodeSnapshot` |
+| Purchase line | `PurchaseItem.HsnCodeSnapshot` |
+| Purchase order line | `PurchaseOrderItem.HsnCodeSnapshot` |
+
+Capture already happened at completion/posting time inside the same `SaveChangesAsync` that persists
+the transaction — `SaleService`, `PurchaseService` and `PurchaseOrderService` each copy
+`product.HsnCode` onto the line they are building, so the snapshot cannot be written without its
+transaction. `InvoiceDocumentBuilder` already read `item.HsnCodeSnapshot` rather than the product.
+
+**Current `Product.HsnCode` is prospective master data. The HSN on a completed transaction line is
+historical transaction evidence.** Editing a product changes what future transactions will capture
+and nothing else.
+
+### Validation policy
+
+HSN is optional. When supplied it must be **4, 6 or 8 digits** — the GST tariff granularities.
+5 and 7 digits, letters, punctuation and embedded spaces are refused. Surrounding whitespace is
+tolerated and a blank value is treated as "not supplied".
+
+`HsnCodeValidator` (in `Kirana.Domain/Taxation`, mirroring `GstinValidator`) returns a typed
+`Missing` / `StructurallyInvalid` / `Valid` result and is pure: no database, no services, no UI, no
+side effects.
+
+> **HSN validation in Phase 18B is structural only. The application does not currently validate
+> whether an HSN exists in an authoritative GST HSN master.**
+
+HSN is never inferred or generated. It is not derived from the product name, GST rate, category,
+brand or GSTIN, and a GST-rate-shaped value such as `18` is rejected as a malformed code rather than
+quietly accepted.
+
+### Where the rule is enforced
+
+- `ProductService.CreateAsync` and `UpdateAsync`, before any mutation — a rejected edit leaves the
+  stored HSN and the audit trail untouched.
+- `ProductImportService` row validation. Import writes `Product.HsnCode` directly instead of going
+  through `ProductService`, so without its own rule a CSV/XLSX file would have been a way around
+  validation. A malformed row is flagged in the preview and skipped, exactly like other row errors.
+- `ProductEditViewModel.SaveAsync`, using the existing inline `ErrorMessage` pattern, so the dialog
+  reports the problem rather than surfacing a thrown exception. The service remains the authority.
+
+### Missing and legacy values
+
+A missing HSN stays legal. Products created before this rule remain editable, and a transaction line
+whose product had no HSN keeps `HsnCodeSnapshot = NULL`. Nothing backfills: giving a product an HSN
+today does not retro-fill any completed sale or purchase, and a NULL snapshot is never displayed as
+though the current product value were historical truth.
+
+### Returns inherit, they do not re-snapshot
+
+`SalesReturnItem.SaleItemId` and `PurchaseReturnItem.PurchaseItemId` are non-nullable foreign keys
+configured with `DeleteBehavior.Restrict`. The originating line can never be missing or deleted, so
+a return resolves HSN by navigating to its origin. Return entities deliberately carry **no** HSN
+column — a second copy would be free to drift from the line it describes.
+
+### No migration
+
+No schema change was required; `Product.HsnCode` and all three snapshot columns already existed.
+`dotnet ef migrations has-pending-model-changes` reports no drift.
+
+### Deferred deliberately
+
+- **SAC and goods/service classification.** The current Kirana product domain represents physical
+  inventory — `UnitOfMeasure` holds twelve physical units and there is no service-product model — so
+  a `TaxClassificationType` discriminator and `SacCode` would model a capability the application
+  cannot express. Deferred until a service-product concept genuinely exists.
+- **HSN summary reporting.** GST reports carry no HSN dimension today; adding one is Phase 18C+.
+- **Authoritative HSN master validation**, e-invoicing, e-way bills, ITC, reverse charge and CESS all
+  remain out of scope.

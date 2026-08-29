@@ -6,6 +6,7 @@ using Kirana.Application.Barcodes;
 using Kirana.Application.Products;
 using Kirana.Domain.Barcodes;
 using Kirana.Domain.Entities;
+using Kirana.Domain.Taxation;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Kirana.App.ViewModels;
@@ -531,6 +532,15 @@ public sealed partial class ProductEditViewModel : ObservableObject
         if (ReplenishmentEnabled && reorderQuantity < minimumStock)
         {
             ErrorMessage = "Target stock must be greater than or equal to reorder level.";
+            return;
+        }
+
+        // Structural only, and a blank HSN stays allowed. The service repeats this check; the
+        // guard here just reports it inline instead of surfacing a thrown exception.
+        var hsnValidation = HsnCodeValidator.Validate(HsnCode);
+        if (!hsnValidation.IsAcceptableForWrite)
+        {
+            ErrorMessage = hsnValidation.ErrorMessage;
             return;
         }
 

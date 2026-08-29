@@ -3,6 +3,7 @@ using Kirana.Application.Authentication;
 using Kirana.Application.Barcodes;
 using Kirana.Domain.Barcodes;
 using Kirana.Domain.Entities;
+using Kirana.Domain.Taxation;
 using Kirana.Application.Taxation;
 using Microsoft.EntityFrameworkCore;
 
@@ -305,6 +306,13 @@ public sealed class ProductImportService(
             && bySku.TryGetValue(sku, out var skuOwnerId) && skuOwnerId != matchedByBarcode[0])
         {
             errors.Add("A barcode on this row already belongs to a different product.");
+        }
+
+        // Same structural rule the product services enforce, applied here because import writes
+        // Product.HsnCode directly rather than going through ProductService.
+        if (!HsnCodeValidator.Validate(Get(raw, "HSN Code")).IsAcceptableForWrite)
+        {
+            errors.Add("HSN code must be 4, 6, or 8 digits - no letters, spaces, or punctuation.");
         }
 
         if (errors.Count > 0)

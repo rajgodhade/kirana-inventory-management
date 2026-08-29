@@ -3,6 +3,7 @@ using Kirana.Application.Authentication;
 using Kirana.Application.Barcodes;
 using Kirana.Domain.Barcodes;
 using Kirana.Domain.Entities;
+using Kirana.Domain.Taxation;
 using Microsoft.EntityFrameworkCore;
 using Kirana.Application.Taxation;
 
@@ -21,6 +22,7 @@ public sealed class ProductService(
     {
         await permissionEnforcer.EnsureHasPermissionAsync(request.PerformedByUserId, PermissionKeys.ProductsEdit, cancellationToken);
         EnsurePricingType(request.PricingType);
+        HsnCodeValidator.EnsureValidForWrite(request.HsnCode);
 
         await ValidateAsync(request.Name, request.CategoryId, request.BrandId, request.PurchasePrice, request.Mrp,
             request.SellingPrice, request.WholesalePrice, request.GstRatePercent, request.MinimumStock, request.ReorderQuantity,
@@ -120,6 +122,7 @@ public sealed class ProductService(
     {
         await permissionEnforcer.EnsureHasPermissionAsync(request.PerformedByUserId, PermissionKeys.ProductsEdit, cancellationToken);
         EnsurePricingType(request.PricingType);
+        HsnCodeValidator.EnsureValidForWrite(request.HsnCode);
 
         // Prices included: they are staged below through the pricing service, which needs the
         // product's existing levels to tell a real change from a no-op.
