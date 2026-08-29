@@ -469,3 +469,73 @@ No schema change was required; `Product.HsnCode` and all three snapshot columns 
 - **HSN summary reporting.** GST reports carry no HSN dimension today; adding one is Phase 18C+.
 - **Authoritative HSN master validation**, e-invoicing, e-way bills, ITC, reverse charge and CESS all
   remain out of scope.
+
+## Phase 18C — Walk-in place of supply
+
+### The gap
+
+A walk-in counter sale records no customer (`Sale.CustomerId` is null), so Phase 18A-2 deliberately
+captures no buyer identity — there is nothing truthful to capture. The Phase 18A-3 resolver compared
+store state against *customer* state, so every walk-in produced `MissingCustomerState` and fell into
+the unresolved bucket. For a kirana counter that is the majority of the sales book: the GST report
+showed almost no CGST/SGST at all.
+
+### The rule
+
+For a sale that **has** a Phase 18A-2 capture marker and **no customer on record**, the historical
+store state is the place-of-supply evidence, and the supply is intra-state:
+
+| Sale | Customer | Historical store state | Jurisdiction |
+| --- | --- | --- | --- |
+| Legacy (no capture marker) | any | any | Unresolved — `LegacyTransaction` |
+| Captured | identified | valid | compare store vs customer state (unchanged) |
+| Captured | identified | missing/invalid | Unresolved (unchanged) |
+| Captured | walk-in | valid | **IntraState** |
+| Captured | walk-in | missing | Unresolved — `MissingStoreState` |
+| Captured | walk-in | non-catalog | Unresolved — `InvalidStoreState` |
+
+Both `SellerStateCode` and `BuyerStateCode` on the resolution report the store state: for a counter
+sale the supplier location *is* the place of supply.
+
+> This phase treats the store's historical state as the place-of-supply state for captured walk-in
+> sales. This is a foundation rule for the current kirana counter-sale model; statutory
+> place-of-supply exceptions remain out of scope.
+
+### What did not change
+
+The rule lives entirely inside `GstJurisdictionResolver.ResolveSale` and reuses the same comparison
+helper with the store on both sides, so there is no second copy of the state-comparison logic. In
+particular:
+
+- **The calculator is untouched.** It receives `IntraState` and splits CGST/SGST exactly as before —
+  ₹100 at 18% gives ₹9 CGST + ₹9 SGST + ₹0 IGST.
+- **Classification is untouched.** A captured walk-in was already B2C (`ExplicitWalkInCustomer`)
+  under Phase 18A-4; it now simply also carries a jurisdiction.
+- **Purchases are untouched.** They still compare supplier state against store state; a purchase has
+  no walk-in concept, and a missing supplier state stays `MissingSupplierState`.
+- **Returns are untouched.** A sales return still resolves through its originating sale, so a
+  walk-in return inherits IntraState from that sale. No jurisdiction field was added to
+  `SalesReturn` or `SalesReturnItem`.
+- **No schema change.** `dotnet ef migrations has-pending-model-changes` stays clean.
+
+### Evidence, not assumption
+
+The rule fires only on historical evidence. It reads `StoreStateCodeSnapshot`, never current
+`Store.StateCode`, so editing the store's state, GSTIN, registration type, legal name or address
+later leaves completed sales and their returns exactly where they were. A captured walk-in whose
+store state is missing or outside the Phase 18A-1 catalogue stays unresolved rather than being
+guessed, and a legacy walk-in stays `LegacyTransaction` even when the store state would satisfy the
+rule. Resolution writes nothing and no customer identity is invented.
+
+### Legacy
+
+Legacy transactions are unchanged and are not backfilled. In a database where every sale predates
+Phase 18A-2, the GST report continues to report those sales as unresolved; only newly captured
+walk-ins resolve.
+
+### Out of scope
+
+Statutory place-of-supply exceptions (services, transport, immovable property, online supplies,
+bill-to/ship-to), SAC and service products, HSN reporting, GSTR-1, e-invoicing, e-way bills, ITC,
+reverse charge and CESS all remain deferred. This phase does not claim statutory place-of-supply
+compliance.

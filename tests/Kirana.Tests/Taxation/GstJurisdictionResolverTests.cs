@@ -67,13 +67,40 @@ public sealed class GstJurisdictionResolverTests
         Assert.Equal(GstJurisdiction.IntraState, Sut.ResolvePurchase(purchase).Jurisdiction);
     }
 
+    /// <summary>Phase 18C: a captured walk-in has no recipient on record, so the historical store
+    /// state is the place-of-supply evidence and the supply is intra-state.</summary>
     [Fact]
-    public void K_WalkInSaleWithoutBuyerState_IsUnresolved()
+    public void K_CapturedWalkInSale_UsesStoreStateAsPlaceOfSupply()
     {
         var sale = Sale("27", null);
         sale.CustomerId = null;
 
-        AssertUnresolved(Sut.ResolveSale(sale), GstJurisdictionUnresolvedReason.MissingCustomerState);
+        var result = Sut.ResolveSale(sale);
+
+        Assert.Equal(GstJurisdiction.IntraState, result.Jurisdiction);
+        Assert.Equal(GstJurisdictionUnresolvedReason.None, result.UnresolvedReason);
+        Assert.Equal("27", result.SellerStateCode);
+        Assert.Equal("27", result.BuyerStateCode);
+    }
+
+    /// <summary>The rule is evidence-based, not an assumption: with no usable store state there is
+    /// nothing to place the supply in.</summary>
+    [Fact]
+    public void K2_CapturedWalkInWithoutStoreState_StaysUnresolved()
+    {
+        var sale = Sale(null, null);
+        sale.CustomerId = null;
+
+        AssertUnresolved(Sut.ResolveSale(sale), GstJurisdictionUnresolvedReason.MissingStoreState);
+    }
+
+    [Fact]
+    public void K3_CapturedWalkInWithNonCatalogStoreState_StaysUnresolved()
+    {
+        var sale = Sale("XX", null);
+        sale.CustomerId = null;
+
+        AssertUnresolved(Sut.ResolveSale(sale), GstJurisdictionUnresolvedReason.InvalidStoreState);
     }
 
     [Fact]
@@ -177,9 +204,13 @@ public sealed class GstJurisdictionResolverTests
     public void MissingStoreStateOnPurchase_HasSpecificReason() =>
         AssertUnresolved(Sut.ResolvePurchase(Purchase("27", null)), GstJurisdictionUnresolvedReason.MissingStoreState);
 
+    /// <summary>An identified-customer sale. CustomerId is set because a captured sale that carries
+    /// a customer state snapshot always has a customer behind it - the snapshot factory returns early
+    /// for a walk-in. Walk-in behaviour is covered by its own tests below.</summary>
     private static Sale Sale(string? storeStateCode, string? customerStateCode) => new()
     {
         GstIdentitySnapshotCapturedAtUtc = new DateTime(2026, 8, 20, 1, 2, 3, DateTimeKind.Utc),
+        CustomerId = 1,
         StoreStateCodeSnapshot = storeStateCode,
         CustomerStateCodeSnapshot = customerStateCode,
     };

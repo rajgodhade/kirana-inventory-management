@@ -44,8 +44,8 @@ public sealed class GstReportSummaryTests : IDisposable
 
         await CompleteSaleAsync(saleService, owner.Id, b2bCustomer.Id, product.Id);   // intra / B2B
         await CompleteSaleAsync(saleService, owner.Id, b2cCustomer.Id, product.Id);   // inter / B2C
-        // A captured walk-in: B2C by policy, but with NO buyer state the jurisdiction stays
-        // explicitly unresolved instead of falling back to the store's state.
+        // A captured walk-in: B2C by policy, and from Phase 18C its jurisdiction comes from the
+        // historical store state acting as place of supply, so it is intra-state.
         db.Add(new Sale
         {
             InvoiceNumber = "INV-WALKIN",
@@ -93,9 +93,10 @@ public sealed class GstReportSummaryTests : IDisposable
         Assert.Equal(36m, report.SalesB2cGst);
         Assert.Equal(0m, report.SalesUnresolvedIdentityGst);
 
-        Assert.Equal(100m, report.SalesIntraStateTaxableValue);
+        // Intra-state now covers the same-state B2B sale and the captured walk-in.
+        Assert.Equal(200m, report.SalesIntraStateTaxableValue);
         Assert.Equal(100m, report.SalesInterStateTaxableValue);
-        Assert.Equal(100m, report.SalesUnresolvedJurisdictionTaxableValue);
+        Assert.Equal(0m, report.SalesUnresolvedJurisdictionTaxableValue);
 
         var bucket = Assert.Single(report.SalesByRate);
         Assert.Equal(18m, bucket.RatePercent);

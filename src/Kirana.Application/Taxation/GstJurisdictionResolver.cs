@@ -20,6 +20,22 @@ public sealed class GstJurisdictionResolver : IGstJurisdictionResolver
             return Unresolved(GstJurisdictionUnresolvedReason.LegacyTransaction, null, null);
         }
 
+        // Walk-in counter sale: nobody is on record, so there is no recipient state to compare
+        // against. The historical store state is the place-of-supply evidence, which makes the
+        // supply intra-state. Deliberately routed through the same comparison below, with the
+        // store on both sides, so a missing or non-catalog store state still resolves to
+        // Unresolved rather than being assumed. Nothing is written and no customer is invented.
+        if (sale.CustomerId is null)
+        {
+            return Resolve(
+                sale.StoreStateCodeSnapshot,
+                sale.StoreStateCodeSnapshot,
+                GstJurisdictionUnresolvedReason.MissingStoreState,
+                GstJurisdictionUnresolvedReason.InvalidStoreState,
+                GstJurisdictionUnresolvedReason.MissingStoreState,
+                GstJurisdictionUnresolvedReason.InvalidStoreState);
+        }
+
         return Resolve(
             sale.StoreStateCodeSnapshot,
             sale.CustomerStateCodeSnapshot,

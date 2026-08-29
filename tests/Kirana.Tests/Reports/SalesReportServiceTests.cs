@@ -231,9 +231,32 @@ public class SalesReportServiceTests : IDisposable
         Assert.Equal(0m, bucket.UnresolvedGst);
     }
 
+    /// <summary>Phase 18C: a captured walk-in is placed at the store location, so counter sales now
+    /// report as intra-state CGST/SGST instead of falling into the unresolved bucket.</summary>
     [Fact]
-    public async Task Gst_WalkInSale_RemainsExplicitlyUnresolved()
+    public async Task Gst_CapturedWalkInSale_ReportsAsIntraStateCgstSgst()
     {
+        var product = await SeedProductAsync(sellingPrice: 100, gstRate: 18);
+        await SellAsync(product, 1);
+
+        var bucket = Assert.Single((await _sut.GetGstReportAsync(TodayRange(), _ownerId)).SalesByRate);
+
+        Assert.True(bucket.Cgst > 0m);
+        Assert.Equal(bucket.Cgst, bucket.Sgst);
+        Assert.Equal(0m, bucket.Igst);
+        Assert.Equal(0m, bucket.UnresolvedGst);
+        Assert.Equal(bucket.TaxAmount, bucket.Cgst + bucket.Sgst + bucket.Igst + bucket.UnresolvedGst);
+    }
+
+    /// <summary>The rule needs evidence: with no usable store state the walk-in stays unresolved
+    /// rather than being assumed intra-state.</summary>
+    [Fact]
+    public async Task Gst_WalkInSaleWithoutStoreState_RemainsExplicitlyUnresolved()
+    {
+        var store = await _fixture.Context.Stores.SingleAsync();
+        store.StateCode = null;
+        await _fixture.Context.SaveChangesAsync();
+
         var product = await SeedProductAsync(sellingPrice: 100, gstRate: 18);
         await SellAsync(product, 1);
 

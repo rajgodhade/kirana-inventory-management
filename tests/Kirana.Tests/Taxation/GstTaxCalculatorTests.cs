@@ -112,16 +112,36 @@ public sealed class GstTaxCalculatorTests
         Assert.Equal(0m, result.TotalGst);
     }
 
+    /// <summary>Phase 18C: a captured walk-in is intra-state at the store location, so the existing
+    /// calculator splits it CGST/SGST. The calculator itself is unchanged - only the jurisdiction it
+    /// is handed differs.</summary>
     [Fact]
-    public void MissingBuyerState_WalkInSale_IsTypedUnresolved()
+    public void CapturedWalkInSale_IsSplitAsIntraStateCgstSgst()
     {
         var sale = SaleEntity("27", null);
         sale.CustomerId = null;
 
         var result = Sut.Calculate(ContextResolver.ResolveSale(sale), 1000m, 18m);
 
+        Assert.True(result.IsResolved);
+        Assert.Equal(GstJurisdiction.IntraState, result.Jurisdiction);
+        Assert.Equal(180m, result.TotalGst);
+        Assert.Equal(90m, result.Cgst);
+        Assert.Equal(90m, result.Sgst);
+        Assert.Equal(0m, result.Igst);
+        Assert.True(result.ComponentsReconcile);
+    }
+
+    [Fact]
+    public void CapturedWalkInWithoutStoreState_IsTypedUnresolved()
+    {
+        var sale = SaleEntity(null, null);
+        sale.CustomerId = null;
+
+        var result = Sut.Calculate(ContextResolver.ResolveSale(sale), 1000m, 18m);
+
         Assert.False(result.IsResolved);
-        Assert.Equal(GstJurisdictionUnresolvedReason.MissingCustomerState, result.UnresolvedReason);
+        Assert.Equal(GstJurisdictionUnresolvedReason.MissingStoreState, result.UnresolvedReason);
         Assert.Equal(0m, result.TotalGst);
     }
 
@@ -352,9 +372,11 @@ public sealed class GstTaxCalculatorTests
     private static GstTaxContext SaleContext(string? store, string? customer) =>
         ContextResolver.ResolveSale(SaleEntity(store, customer));
 
+    /// <summary>An identified-customer sale; see GstJurisdictionResolverTests for the walk-in path.</summary>
     private static Sale SaleEntity(string? storeStateCode, string? customerStateCode) => new()
     {
         GstIdentitySnapshotCapturedAtUtc = new DateTime(2026, 8, 20, 1, 2, 3, DateTimeKind.Utc),
+        CustomerId = 1,
         StoreStateCodeSnapshot = storeStateCode,
         CustomerStateCodeSnapshot = customerStateCode,
     };
