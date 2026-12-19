@@ -55,9 +55,11 @@ public sealed class PaymentMethodAmount
     public int Count { get; init; }
 }
 
-/// <summary>One GST-rate bucket in a GST summary. <see cref="Cgst"/>/<see cref="Sgst"/> split the
-/// tax amount evenly and <see cref="Igst"/> is always zero — see the class doc on
-/// <see cref="GstReport"/> for why.</summary>
+/// <summary>
+/// One GST-rate bucket in a historical GST summary. Resolved intra-state tax is allocated to
+/// <see cref="Cgst"/>/<see cref="Sgst"/>, inter-state tax to <see cref="Igst"/>, and tax lacking
+/// sufficient historical state evidence to <see cref="UnresolvedGst"/>.
+/// </summary>
 public sealed class GstRateBreakdown
 {
     public decimal RatePercent { get; init; }
@@ -66,7 +68,16 @@ public sealed class GstRateBreakdown
     public decimal Cgst { get; init; }
     public decimal Sgst { get; init; }
     public decimal Igst { get; init; }
+    public decimal UnresolvedGst { get; init; }
     public int InvoiceCount { get; init; }
+
+    /// <summary>Phase 18A-6: stored taxable value split by historical party classification within
+    /// this rate slab. Sales use the Phase 18A-4 transaction class; purchases map
+    /// RegisteredSupplier onto the B2b slot and UnregisteredSupplier onto the B2c slot. The three
+    /// amounts always sum to <see cref="TaxableAmount"/>.</summary>
+    public decimal B2bTaxableAmount { get; init; }
+    public decimal B2cTaxableAmount { get; init; }
+    public decimal UnresolvedIdentityTaxableAmount { get; init; }
     public PricingType PricingType { get; init; } = PricingType.Inclusive;
     public string GstTreatment => PricingType == PricingType.Inclusive ? "GST Included" : "GST Added";
 }
@@ -77,12 +88,9 @@ public sealed class GstRateBreakdown
 /// fields captured on each <c>SaleItem</c>/<c>PurchaseItem</c> at the time of the transaction —
 /// never from a product's current GST rate.
 ///
-/// <b>CGST/SGST/IGST assumption:</b> Kirana does not record which state a customer or supplier is
-/// in, only the store's own state (<c>Store.State</c>), so there is no data to determine whether
-/// any given transaction was intra-state or inter-state. Every transaction is therefore treated as
-/// intra-state — the tax amount is split evenly into CGST and SGST, and IGST is always reported as
-/// zero. This matches the overwhelmingly common case for a local kirana store and is called out
-/// explicitly here and in the report's UI rather than silently guessed at.
+/// Jurisdiction is resolved from immutable StateCode snapshots captured on each transaction.
+/// Legacy, walk-in, missing, or invalid historical evidence remains explicitly unresolved;
+/// current customer, supplier, and store masters are never used as substitutes.
 /// </summary>
 public sealed class GstReport
 {
@@ -92,7 +100,52 @@ public sealed class GstReport
     public decimal SalesGstCollected { get; init; }
     public IReadOnlyList<GstRateBreakdown> SalesByRate { get; init; } = [];
 
+    /// <summary>Phase 18A-5: stored sales GST split by the historical party classification
+    /// (Phase 18A-4). The three amounts always sum to <see cref="SalesGstCollected"/>.</summary>
+    public decimal SalesB2bGst { get; init; }
+    public decimal SalesB2cGst { get; init; }
+    public decimal SalesUnresolvedIdentityGst { get; init; }
+
     public decimal PurchaseTaxableAmount { get; init; }
     public decimal PurchaseGstPaid { get; init; }
     public IReadOnlyList<GstRateBreakdown> PurchasesByRate { get; init; } = [];
+
+    /// <summary>Phase 18A-5: stored purchase GST split by the historical supplier classification.
+    /// Purchases keep supplier terminology rather than B2C labels. The three amounts always sum
+    /// to <see cref="PurchaseGstPaid"/>.</summary>
+    public decimal PurchaseRegisteredSupplierGst { get; init; }
+    public decimal PurchaseUnregisteredSupplierGst { get; init; }
+    public decimal PurchaseUnresolvedSupplierGst { get; init; }
+
+    // --- Phase 18A-6: jurisdiction taxable-value totals (stored snapshots only) ---
+    public decimal SalesIntraStateTaxableValue { get; init; }
+    public decimal SalesInterStateTaxableValue { get; init; }
+    public decimal SalesUnresolvedJurisdictionTaxableValue { get; init; }
+    public decimal PurchaseIntraStateTaxableValue { get; init; }
+    public decimal PurchaseInterStateTaxableValue { get; init; }
+    public decimal PurchaseUnresolvedJurisdictionTaxableValue { get; init; }
+
+    // --- Phase 18A-6: classification taxable-value totals (mirror the GST trios above) ---
+    public decimal SalesB2bTaxableValue { get; init; }
+    public decimal SalesB2cTaxableValue { get; init; }
+    public decimal SalesUnresolvedIdentityTaxableValue { get; init; }
+    public decimal PurchaseRegisteredSupplierTaxableValue { get; init; }
+    public decimal PurchaseUnregisteredSupplierTaxableValue { get; init; }
+    public decimal PurchaseUnresolvedSupplierTaxableValue { get; init; }
+
+    /// <summary>Phase 18A-6: distinct completed bills in the report window, overall and per
+    /// historical classification. A bill sold across several rate slabs is counted once.</summary>
+    public int SalesBillCount { get; init; }
+    public int SalesB2bBillCount { get; init; }
+    public int SalesB2cBillCount { get; init; }
+    public int SalesUnresolvedBillCount { get; init; }
+    public int PurchaseBillCount { get; init; }
+
+    /// <summary>Phase 18A-6: GST reversal for returns dated inside the report window. Reversal is
+    /// proportional to the returned quantity against each originating line's stored taxable/GST —
+    /// never today's product data. Net = gross − returned.</summary>
+    public decimal SalesReturnedTaxableValue { get; init; }
+    public decimal SalesReturnedGst { get; init; }
+    public decimal NetSalesTaxableValue => SalesTaxableAmount - SalesReturnedTaxableValue;
+    public decimal NetSalesGst => SalesGstCollected - SalesReturnedGst;
 }
