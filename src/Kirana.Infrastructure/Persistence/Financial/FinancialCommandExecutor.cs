@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using Kirana.Application.Abstractions;
 using Kirana.Application.Authentication;
 using Kirana.Application.CashRegisters;
@@ -134,24 +133,21 @@ internal sealed partial class FinancialCommandExecutor(IAppPaths paths, Manageme
         else
         {
             await CashImpactPolicy.EnsureRegisterAvailableForAsync(db, command.Method, token);
-            var counter = await db.SequenceCounters.SingleOrDefaultAsync(c => c.Key == "CreditReceipt", token);
-            var number = counter?.NextValue ?? 1;
-            if (number < 1)
-                throw new InvalidOperationException("Invalid receipt sequence.");
+            var counter = await db.SequenceCounters.SingleOrDefaultAsync(c => c.Key == RepaymentStaging.SequenceKey, token);
             var operation = counter == null ? "new_number" : "next_number";
             if (counter == null)
             {
-                counter = new SequenceCounter { Key = "CreditReceipt" };
+                counter = new SequenceCounter { Key = RepaymentStaging.SequenceKey };
                 db.SequenceCounters.Add(counter);
             }
-            counter.NextValue = checked(number + 1);
+            var receiptNumber = RepaymentStaging.AdvanceReceipt(counter);
             await SaveAsync(db, guard, [(operation, Key(counter.NextValue))], token);
 
             var payment = new CreditPayment
             {
                 CustomerId = customer.Id, RecordedByUserId = actorId,
                 Amount = command.AmountPaise / 100m, Method = command.Method,
-                ReceiptNumber = "RCPT-" + number.ToString("D6", CultureInfo.InvariantCulture)
+                ReceiptNumber = receiptNumber
             };
             var remaining = command.AmountPaise;
             var writes = new HashSet<(string, string)> { ("receipt", Key(customer.Id)), ("balance", Key(customer.Id)) };
@@ -177,20 +173,8 @@ internal sealed partial class FinancialCommandExecutor(IAppPaths paths, Manageme
         }
 
         // The terminal is staged only after generated IDs exist. Rejection takes no number.
-        db.AuditLogs.Add(new AuditLog
-        {
-            Action = RepaymentGuards.Terminal, Entity = nameof(CreditPayment), EntityId = key,
-            UserId = actorId, Reason = result.Reason,
-            NewValue = JsonSerializer.Serialize(new
-            {
-                Outcome = result.Status.ToString(), result.PaymentId, command.CustomerId,
-                command.AmountPaise, Method = command.Method.ToString(),
-                BeforePaise = before, AfterPaise = Paise(customer.CreditBalance),
-                ActorUserId = actorId, ActorNameSnapshot = actor.FullName, ActorRoleSnapshot = actor.Role.Name,
-                ActorRoleCode = actor.RoleId, ActorType = actor.Role is { IsSystemRole: true, Name: "Owner" } ? "Owner" : "Employee",
-                OccurredAtUtc = occurred, RecordedAtUtc = DateTime.UtcNow
-            })
-        });
+        db.AuditLogs.Add(RepaymentStaging.Terminal(command, result, actor, before,
+            Paise(customer.CreditBalance), occurred));
         await SaveAsync(db, guard, [("terminal", key)], token);
         return result;
     }
@@ -198,12 +182,49 @@ internal sealed partial class FinancialCommandExecutor(IAppPaths paths, Manageme
     private static async Task SaveAsync(KiranaDbContext db, Guard guard,
         HashSet<(string, string)> writes, CancellationToken token)
     {
+        VerifyPendingWrites(db, writes);
         guard.Arm(writes);
         try { await db.SaveChangesAsync(token); }
         finally { guard.Revoke(); }
         var lastScope = writes.First();
         var transaction = (SqliteTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
         guard.VerifyInactive(transaction, lastScope.Item1, lastScope.Item2);
+    }
+
+    // A grant for one row must never flush another row or ordinary fields on the same row.
+    internal static void VerifyPendingWrites(KiranaDbContext db, HashSet<(string, string)> writes)
+    {
+        var pending = new HashSet<(string, string)>(writes);
+        db.ChangeTracker.DetectChanges();
+        foreach (var entry in db.ChangeTracker.Entries())
+        {
+            if (entry.State == EntityState.Unchanged) continue;
+
+            bool Only(string field, string? timestamp = null) =>
+                entry.Property(field).IsModified && entry.Properties.All(p =>
+                    !p.IsModified || p.Metadata.Name == field || p.Metadata.Name == timestamp);
+
+            var expected = (entry.State, entry.Entity) switch
+            {
+                (EntityState.Added, SequenceCounter c) when c.Key == RepaymentStaging.SequenceKey =>
+                    ("new_number", Key(c.NextValue)),
+                (EntityState.Modified, SequenceCounter c) when c.Key == RepaymentStaging.SequenceKey &&
+                    Only(nameof(c.NextValue)) => ("next_number", Key(c.NextValue)),
+                (EntityState.Added, CreditPayment p) => ("receipt", Key(p.CustomerId)),
+                (EntityState.Added, CreditPaymentAllocation a) => ("allocation", Key(a.CustomerCreditId)),
+                (EntityState.Modified, Customer c) when Only(nameof(c.CreditBalance), nameof(c.UpdatedAtUtc)) =>
+                    ("balance", Key(c.Id)),
+                (EntityState.Modified, CustomerCredit c) when Only(nameof(c.RemainingAmount), nameof(c.UpdatedAtUtc)) =>
+                    ("debt", Key(c.Id)),
+                (EntityState.Added, AuditLog a) when a.Action == RepaymentGuards.Terminal && a.EntityId != null =>
+                    ("terminal", a.EntityId),
+                _ => throw new InvalidOperationException("Unexpected tracked change in repayment.")
+            };
+            if (!pending.Remove(expected))
+                throw new InvalidOperationException("Unplanned or duplicate repayment write.");
+        }
+        if (pending.Count != 0)
+            throw new InvalidOperationException("Incomplete repayment write set.");
     }
 
     private static string Key(int id) => id.ToString(CultureInfo.InvariantCulture);
